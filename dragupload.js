@@ -324,24 +324,21 @@ async function CreateTile(event, file, overhead) {
 
   const data = CreateImgData(event, response);
 
-  const tex = await loadTexture(data.img);
+  const tex = await (foundry.canvas?.loadTexture ?? loadTexture)(data.img);
   const ratio =
     canvas.dimensions.size / (data.tileSize || canvas.dimensions.size);
   data.texture = {
     src: data.img
   };
-  data.width = tex.baseTexture.width * ratio;
-  data.height = tex.baseTexture.height * ratio;
+  const texSource = tex.source ?? tex.baseTexture ?? tex;
+  data.width = (texSource.width ?? tex.width) * ratio;
+  data.height = (texSource.height ?? tex.height) * ratio;
   data.overhead = overhead;
 
   // Optionally snap to grid
   data.x = data.x - data.width / 2;
   data.y = data.y - data.height / 2;
-  if (!event.shiftKey)
-    foundry.utils.mergeObject(
-      data,
-      canvas.grid.getSnappedPosition(data.x, data.y, 1)
-    );
+  if (!event.shiftKey) foundry.utils.mergeObject(data, snapPoint(data.x, data.y));
 
   // Create the tile as hidden if the ALT key is pressed
   if (event.altKey) data.hidden = true;
@@ -354,15 +351,17 @@ async function CreateTile(event, file, overhead) {
       canvas.background.activate();
     }
   } else {
-    if (overhead) {
-      ui.controls.controls.find(c => c.name === "tiles").foreground = true;
-    } else {
-      ui.controls.controls.find(c => c.name === "tiles").foreground = false;
+    try {
+      const controls = ui.controls.controls;
+      const tiles = Array.isArray(controls)
+        ? controls.find(c => c.name === "tiles")
+        : controls?.tiles;
+      if (tiles) tiles.foreground = !!overhead;
+      if (canvas.tiles) canvas.tiles.foreground = !!overhead;
+    } catch (err) {
+      console.warn("DragUpload | Could not set tile layer mode:", err);
     }
-    canvas.perception.update(
-      { refreshLighting: true, refreshTiles: true },
-      true
-    );
+    canvas.perception.update({ refreshLighting: true, refreshTiles: true });
   }
   return canvas.scene.createEmbeddedDocuments("Tile", [data], {});
 }
@@ -450,26 +449,19 @@ async function CreateActor(event, file) {
   types.push("actorless");
 
   if (types.length > 1) {
-    let d = new Dialog({
-      title: "What Type should this Actor be created as?",
-      buttons: {},
-      default: types[0],
-      close: () => {}
-    });
-    d.options.classes.push("drag-upload-dialog");
-
-    console.debug("Creating dialog: ");
-    console.debug(d);
-
-    types.forEach(x => {
-      d.data.buttons[x] = {
+    const DialogV2 = foundry.applications.api.DialogV2;
+    await DialogV2.wait({
+      window: { title: "What Type should this Actor be created as?" },
+      classes: ["drag-upload-dialog"],
+      buttons: types.map((x, i) => ({
+        action: x,
         label: x,
+        default: i === 0,
         callback: async () =>
           await CreateActorWithType(event, data, tokenData, x)
-      };
+      })),
+      rejectClose: false
     });
-
-    d.render(true);
   } else {
     await CreateActorWithType(event, data, tokenData, types[0]);
   }
@@ -511,15 +503,12 @@ async function CreateActorWithType(event, data, tokenImageData, type) {
     x: data.x,
     y: data.y,
     hidden: event.altKey,
-    img: tokenImageData.img
+    texture: { src: tokenImageData.img }
   };
 
   // Snap the dropped position and validate that it is in-bounds
   if (!event.shiftKey)
-    foundry.utils.mergeObject(
-      tokenData,
-      canvas.grid.getSnappedPosition(data.x, data.y, 1)
-    );
+    foundry.utils.mergeObject(tokenData, snapPoint(data.x, data.y));
   if (
     game.release?.generation <= 9 &&
     !canvas.grid.hitArea.contains(tokenData.x, tokenData.y)
@@ -527,8 +516,8 @@ async function CreateActorWithType(event, data, tokenImageData, type) {
     return false;
   if (game.release?.generation > 9) {
     const d = canvas.dimensions;
-    tokenData.x = Math.clamped(tokenData.x, 0, d.width - 1);
-    tokenData.y = Math.clamped(tokenData.y, 0, d.height - 1);
+    tokenData.x = Math.clamp(tokenData.x, 0, d.width - 1);
+    tokenData.y = Math.clamp(tokenData.y, 0, d.height - 1);
   }
 
   // Get the Token image
@@ -538,12 +527,12 @@ async function CreateActorWithType(event, data, tokenImageData, type) {
       i => images.length === 1 || !(i === this._lastWildcard)
     );
     const image = images[Math.floor(Math.random() * images.length)];
-    tokenData.img = this._lastWildcard = image;
+    tokenData.texture = { src: image };
   }
 
   // Merge Token data with the default for the Actor
   tokenData = foundry.utils.mergeObject(
-    foundry.utils.duplicate(prototypeToken),
+    prototypeToken.toObject?.() ?? foundry.utils.duplicate(prototypeToken),
     tokenData,
     { inplace: true }
   );
@@ -558,6 +547,16 @@ async function CreateActorWithType(event, data, tokenImageData, type) {
   if (type === "actorless") {
     actor.delete();
   }
+}
+
+function snapPoint(x, y) {
+  if (typeof canvas.grid.getSnappedPoint === "function") {
+    return canvas.grid.getSnappedPoint(
+      { x, y },
+      { mode: CONST.GRID_SNAPPING_MODES.CENTER }
+    );
+  }
+  return canvas.grid.getSnappedPosition(x, y, 1);
 }
 
 function CreateImgData(event, response) {

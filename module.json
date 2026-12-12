@@ -5,10 +5,10 @@
   "description": "Adds the ability to drag files onto Foundry to automatically create Tokens, Tiles, Journal Pins, and Ambient Audio",
   "version": "2.3.2",
   "minimumCoreVersion": "9",
-  "compatibleCoreVersion": "13",
+  "compatibleCoreVersion": "14",
   "compatibility": {
     "minimum": "9",
-    "verified": "13"
+    "verified": "14"
   },
   "author": "Cody Swendrowski <cody@swendrowski.us>",
   "authors": [
