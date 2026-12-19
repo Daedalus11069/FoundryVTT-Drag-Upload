@@ -101,6 +101,7 @@ async function createFoldersIfMissing() {
   await createFolderIfMissing(pathParts.concat("tiles").join("/"));
   await createFolderIfMissing(pathParts.concat("ambient").join("/"));
   await createFolderIfMissing(pathParts.concat("journals").join("/"));
+  await createFolderIfMissing(pathParts.concat("playlists").join("/"));
 }
 
 async function createFolderIfMissing(folderPath) {
@@ -182,10 +183,105 @@ function safeCanvasDrop(event) {
   }
 }
 
+function isAudioFile(file) {
+  const name = (file.name || "").toLowerCase();
+  const ext = name.includes(".") ? name.substring(name.lastIndexOf(".") + 1) : "";
+  if (ext === "webm") return !!file.type && file.type.startsWith("audio/");
+  return Object.keys(CONST.AUDIO_FILE_EXTENSIONS).includes(ext);
+}
+
+// Attach drop handling to the playlist sidebar tab so audio files can be
+// dropped onto a playlist (or an empty area to create a new playlist).
+Hooks.on("renderPlaylistDirectory", (app, html) => {
+  const root = html instanceof HTMLElement ? html : html?.[0] ?? app.element;
+  if (!root || root.dataset.dragUploadPlaylist) return;
+  root.dataset.dragUploadPlaylist = "true";
+
+  root.addEventListener(
+    "dragover",
+    event => {
+      if (event.dataTransfer?.types?.includes("Files")) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      }
+    },
+    true
+  );
+  root.addEventListener("drop", handlePlaylistDrop, true);
+});
+
 async function handlePlaylistDrop(event) {
+  const dropped = Array.from(event.dataTransfer?.files ?? []);
+  const files = dropped.filter(isAudioFile);
+
+  // Not an upload of audio files: let Foundry's own playlist drag/drop run
+  if (files.length === 0) return;
+
   event.preventDefault();
-  console.debug("Got handlePlaylistDrop event:");
-  console.debug(event);
+  event.stopPropagation();
+  console.debug("DragUpload | Got playlist drop:", files);
+
+  if (
+    !game.user.isGM &&
+    !game.user.hasPermission(CONST.USER_PERMISSIONS.FILES_UPLOAD)
+  ) {
+    return ui.notifications.warn("You do not have permission to upload files!");
+  }
+
+  let playlist = null;
+  const el = event.target.closest?.(".playlist[data-entry-id], .playlist[data-playlist-id]");
+  if (el) {
+    playlist = game.playlists.get(el.dataset.entryId ?? el.dataset.playlistId);
+  }
+
+  if (playlist) {
+    if (!playlist.canUserModify(game.user, "update")) {
+      return ui.notifications.warn(
+        "You do not have permission to modify this playlist!"
+      );
+    }
+  } else {
+    if (!game.user.can("PLAYLIST_CREATE")) {
+      return ui.notifications.warn(
+        "You do not have permission to create playlists!"
+      );
+    }
+    const base = files[0].name.replace(/\.[^.]+$/, "");
+    playlist = await Playlist.create({
+      name: files.length === 1 ? base : "Uploaded Audio"
+    });
+  }
+
+  const source = game.settings.get("dragupload", "fileUploadSource");
+  const sounds = [];
+  for (const file of files) {
+    try {
+      const response =
+        await foundry.applications.apps.FilePicker.implementation.upload(
+          source,
+          window.dragUpload.targetFolder + "/playlists",
+          file,
+          source === "s3"
+            ? { bucket: game.settings.get("dragupload", "fileUploadBucket") }
+            : {}
+        );
+      if (!response?.path) continue;
+      sounds.push({
+        name: file.name.replace(/\.[^.]+$/, ""),
+        path: response.path
+      });
+    } catch (err) {
+      console.error("DragUpload | Failed to upload", file.name, err);
+      ui.notifications.error(`Failed to upload ${file.name}`);
+    }
+  }
+
+  if (sounds.length > 0) {
+    await playlist.createEmbeddedDocuments("PlaylistSound", sounds);
+    ui.notifications.info(
+      `Added ${sounds.length} track(s) to playlist "${playlist.name}"`
+    );
+  }
 }
 
 async function handleDrop(event) {
